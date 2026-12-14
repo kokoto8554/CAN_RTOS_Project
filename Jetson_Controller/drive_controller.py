@@ -24,7 +24,7 @@ from serial_protocol import (
     UsbSerialSplitSender,
     format_hex_packet,
 )
-from drive_profile import StepProfile
+from drive_profile import PROFILE_KINDS, StepProfile
 from telemetry import TelemetryCsvLogger, TelemetryUdpPublisher
 from wheel_reader import ControlCommand, WheelInputReader
 
@@ -88,9 +88,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--profile",
-        choices=("step",),
+        choices=PROFILE_KINDS,
         default=None,
-        help="Scripted pedal test: OPEN then PI blocks of accel 30/60/100%% steps "
+        help="Scripted pedal test: OPEN then PI blocks. step = accel 30/60/100%% steps; "
+        "cruise = accel held at 50%% with on-screen LOAD/FREE cues for a friction test "
         "(implies --csv; steering stays manual; SPACE / brake pedal aborts)",
     )
     parser.add_argument(
@@ -241,7 +242,7 @@ def main() -> None:
     if csv_logger is not None:
         link_banner += f" | CSV -> {csv_logger.path}"
 
-    profile = StepProfile(args.profile_repeat) if args.profile else None
+    profile = StepProfile(args.profile_repeat, args.profile) if args.profile else None
     profile_label = ""
     if profile is not None:
         user_notice_init = (f"{profile.message} (~{profile.total_seconds:.0f}s, wheels lifted!)")
@@ -263,6 +264,7 @@ def main() -> None:
     next_ui_mono = start_mono
     ui_period = 1.0 / 25.0
     user_notice = user_notice_init
+    was_load = False
 
     first_cmd, profile_label = _apply_profile(profile, reader, sender, start_mono)
     sender.send_split_channels(first_cmd, start_mono, force_all=True)
@@ -310,6 +312,10 @@ def main() -> None:
                 cmd, profile_label = _apply_profile(profile, reader, sender, now)
                 if profile is not None:
                     user_notice = profile.message
+                    is_load = profile.cue.startswith(">>>")
+                    if is_load and not was_load and sys.stdout.isatty():
+                        sys.stdout.write("\a")       # terminal bell: LOAD starts now
+                    was_load = is_load
                     if profile.finished:
                         sender.send_split_channels(cmd, now, force_all=True)
                         break
@@ -326,6 +332,7 @@ def main() -> None:
                         link_banner=link_banner,
                         user_notice=user_notice,
                         dash_cfg=cfg.dashboard,
+                        cue=profile.cue if profile is not None else "",
                     )
                     next_ui_mono = now + ui_period
 

@@ -16,6 +16,12 @@ Safety: the profile only ever lowers authority it does not own. Steering stays w
 wheel; Jetson E-Stop (SPACE), wheel disconnect, or the driver pressing the real brake
 pedal aborts the profile at once (accel 0, brake from the pedal / fail-safe). The ECU
 interlocks (RUN gating, watchdogs, B1, E-Stop switch) are untouched.
+
+--profile cruise is the load-disturbance variant (for disturbance_analysis.py): per block
+the accel is held at CRUISE_ACCEL for the whole cruise while the screen cues the driver
+to press something against the lifted wheel ("LOAD") and to let go ("FREE"):
+
+    settle 2 s -> accel warm-up 5 s -> (LOAD 3 s -> FREE 6 s) x 5 -> brake -> rest
 """
 
 from __future__ import annotations
@@ -36,6 +42,12 @@ MODE_SWITCH_TIMEOUT_S = 5.0
 WAIT_RUN_TIMEOUT_S = 30.0
 DRIVER_BRAKE_ABORT_PERMILLE = 100
 STANDSTILL_RPM = 5.0
+CRUISE_ACCEL = 500                # accel permille held during a cruise block
+CRUISE_WARMUP_S = 5.0
+CRUISE_LOAD_S = 3.0
+CRUISE_FREE_S = 6.0
+CRUISE_EVENTS = 5
+PROFILE_KINDS = ("step", "cruise")
 TELEMETRY_MAX_AGE_S = 0.5
 
 
@@ -47,8 +59,20 @@ class Segment:
     brake: int
 
 
-def _block_segments(mode: str) -> List[Segment]:
+def _block_segments(mode: str, kind: str = "step") -> List[Segment]:
     segs = [Segment(f"{mode}-settle", SETTLE_S, 0, 0)]
+    if kind == "cruise":
+        segs.append(Segment(f"{mode}-cruise-warmup", CRUISE_WARMUP_S, CRUISE_ACCEL, 0))
+        for k in range(1, CRUISE_EVENTS + 1):
+            segs += [
+                Segment(f"{mode}-cruise-LOAD{k}", CRUISE_LOAD_S, CRUISE_ACCEL, 0),
+                Segment(f"{mode}-cruise-FREE{k}", CRUISE_FREE_S, CRUISE_ACCEL, 0),
+            ]
+        segs += [
+            Segment(f"{mode}-cruise-brake", BRAKE_S, 0, BRAKE_PERMILLE),
+            Segment(f"{mode}-cruise-rest", REST_S, 0, 0),
+        ]
+        return segs
     for lvl in STEP_LEVELS:
         pct = lvl // 10
         segs += [
@@ -62,12 +86,16 @@ def _block_segments(mode: str) -> List[Segment]:
 class StepProfile:
     """State machine: WAIT_RUN -> (SWITCH mode -> run segments) per block -> DONE / ABORTED."""
 
-    def __init__(self, repeat: int = 1) -> None:
+    def __init__(self, repeat: int = 1, kind: str = "step") -> None:
+        if kind not in PROFILE_KINDS:
+            raise ValueError(f"unknown profile kind: {kind}")
+        self.kind = kind
         self.blocks: List[str] = ["OPEN", "PI"] * max(1, int(repeat))
         self.block_idx = 0
         self.phase = "WAIT_RUN"       # WAIT_RUN | SWITCH | RUN | DONE | ABORTED
         self.label = "wait-run"
         self.message = "Profile: turn ignition ON ([p]) - waiting for ECU RUN"
+        self.cue = ""                 # cruise: big LOAD / FREE banner for the dashboard
         self._phase_t0: Optional[float] = None
         self._segs: List[Segment] = []
         self._seg_idx = 0
@@ -79,7 +107,7 @@ class StepProfile:
 
     @property
     def total_seconds(self) -> float:
-        per_block = sum(s.duration for s in _block_segments("X"))
+        per_block = sum(s.duration for s in _block_segments("X", self.kind))
         return per_block * len(self.blocks)
 
     def _abort(self, why: str) -> None:
@@ -98,6 +126,7 @@ class StepProfile:
         self, cmd: ControlCommand, snap: Optional[TelemetrySnapshot], now: float
     ) -> Tuple[ControlCommand, str]:
         """Returns (command to send, label for logging). Call every loop iteration."""
+        self.cue = ""
         if self.finished:
             return cmd, self.label
 
@@ -137,7 +166,7 @@ class StepProfile:
             stopped = abs(snap.rpm) < STANDSTILL_RPM
             if snap.speed_mode == want_pi and stopped:
                 self.phase = "RUN"
-                self._segs = _block_segments(mode)
+                self._segs = _block_segments(mode, self.kind)
                 self._seg_idx = 0
                 self._seg_t0 = now
                 self.label = self._segs[0].label
@@ -162,6 +191,14 @@ class StepProfile:
         seg = self._segs[self._seg_idx]
         self.label = seg.label
         left = seg.duration - (now - self._seg_t0)
+        if "-cruise-LOAD" in seg.label:
+            self.cue = (f">>> LOAD {seg.label.rsplit('LOAD', 1)[1]}/{CRUISE_EVENTS} [{mode}]: "
+                        f"PRESS the wheel  {left:3.1f}s <<<")
+        elif "-cruise-FREE" in seg.label:
+            self.cue = (f"FREE {seg.label.rsplit('FREE', 1)[1]}/{CRUISE_EVENTS} [{mode}]: "
+                        f"hands off  {left:3.1f}s")
+        elif "-cruise-warmup" in seg.label:
+            self.cue = f"warm-up [{mode}]: hands off, first LOAD in {left:3.1f}s"
         self.message = (f"Profile block {self.block_idx + 1}/{len(self.blocks)} [{mode}] "
                         f"{seg.label} ({left:4.1f}s left)")
         return replace(cmd, throttle_permille=seg.accel, brake_permille=seg.brake,

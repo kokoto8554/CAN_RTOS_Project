@@ -57,6 +57,7 @@
 | [`09_table_grease_9V_open_loop.png`](figures/09_table_grease_9V_open_loop.png) | 9 V 개루프 그리스 전/후 수치 비교 표 |
 | [`10_table_grease_9V_PI.png`](figures/10_table_grease_9V_PI.png) | 9 V PI 그리스 전/후 수치 비교 표 |
 | [`11_table_grease_8V_PI.png`](figures/11_table_grease_8V_PI.png) | 8 V PI 그리스 전/후 수치 비교 표 |
+| [`12_pi_windup_fix.png`](figures/12_pi_windup_fix.png) | 부하(마찰) 해제 시 PI 적분 Wind-up 급발진: 수정 전/후 속도·PWM 비교 (5절) |
 
 ---
 
@@ -70,4 +71,41 @@ python3 series_summary.py \
   "9V 전=../docs/experiment/data/drive_20261209_173816.csv" \
   "8V 후=../docs/experiment/data/drive_20261209_174425.csv" \
   "9V 후=../docs/experiment/data/drive_20261209_174645.csv"
+python3 release_overlay.py \
+  ../docs/experiment/data/drive_20261214_210441.csv \
+  ../docs/experiment/data/drive_20261214_210802.csv \
+  -o ../docs/experiment/figures/12_pi_windup_fix.png
+python3 disturbance_analysis.py \
+  "before=../docs/experiment/data/drive_20261214_210441.csv" \
+  "after=../docs/experiment/data/drive_20261214_210802.csv"
 ```
+
+---
+
+## 5. 부하 해제 시 급발진 (PI 적분 Wind-up)
+
+<p align="center">
+  <img src="figures/12_pi_windup_fix.png" alt="PI 적분 Wind-up으로 인한 급발진 해결: 수정 전/후 속도·PWM" width="96%" />
+</p>
+
+- **문제 상황**: 폐루프(PI) 주행 중 바퀴에 마찰을 걸었다가 떼면 속도가 목표보다 크게 튀어 급발진처럼 느껴졌습니다.
+- **측정 방법**: 바퀴를 띄운 상태에서 `drive_controller.py --profile cruise` (악셀 50% 고정, PI 목표 244 RPM). 화면 신호에 맞춰 바퀴를 3초 눌러 RPM을 약 100까지 떨어뜨린 뒤 놓기를 5회 반복, 수정 전/후 동일 절차
+- **원인**: 마찰을 버티느라 적분값이 듀티를 51% → 상한 80%까지 끌어올렸고, 마찰이 사라진 뒤에도 적분값이 Ki 속도로만 빠져 약 1.5 s 동안 80% 근처가 유지되었습니다. 기존 anti-windup(적분 상한, 포화 중 적분 정지)은 포화 **이전**에 쌓인 값은 막지 못합니다.
+- **수정**: 목표보다 5% 이상(최소 10 RPM) 빨라지면 부하가 해제된 것으로 보고 양(+)의 적분값을 20 ms마다 절반으로 감소 (`motor_actuators.c` `speed_pi_step`)
+
+| 지표 (PI, 5회 평균) | 수정 전 | 수정 후 |
+|---|---:|---:|
+| 오버슈트 | 42.5 ± 1.1 % | **17.5 ± 0.8 %** |
+| 목표 +10 % 초과 시간 | 2.4 s | **1.1 s** |
+| 정착 시간 (정점 → 안정) | 1.9 s | **1.0 s** |
+| 최대 듀티 (마찰 대응력) | 80 % | 79 % (유지) |
+| 개루프 오버슈트 (대조군) | 0.0 % | 2.2 % |
+
+| 원본 로그 (`data/`) | 내용 |
+|---|---|
+| [`drive_20261214_210441.csv`](data/drive_20261214_210441.csv) | 수정 전 펌웨어, `--profile cruise` (개루프 5회 + PI 5회) |
+| [`drive_20261214_210802.csv`](data/drive_20261214_210802.csv) | 수정 후 펌웨어, `--profile cruise` (개루프 5회 + PI 5회) |
+
+### 한계 및 개선 방향
+- 남은 약 17 %는 피드포워드 모델 오차 때문입니다. 무부하 벤치에서 실제 모터는 모델(`rpm ≈ 6.5 × (duty − 22)`)보다 빨라(페달 50 %: 개루프 약 300 RPM vs 모델 244 RPM) 평소 적분값이 음(−)인데, 수정 로직은 적분값을 `0`까지만 비우므로 듀티가 모델 값(약 58 %)에 머무는 동안 다시 튑니다. 적분값을 부하 이전 값으로 되돌리면 더 줄일 수 있습니다.
+- 마찰은 손으로 걸었으므로 부하 크기는 RPM 하강 깊이(약 100 RPM)로 맞췄습니다. 처짐(sag)은 사람이 정한 조건이라 비교 지표로 쓰지 않았습니다.

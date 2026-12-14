@@ -128,7 +128,15 @@
 | **최고 속도** | 더 빠름 (악셀 100% 최대 **536 RPM**) | 목표 RPM 수준으로 제어·제한 (**383 ~ 395 RPM**) |
 | **저속 안정성** | 듀티가 고정되어 속도 변화가 비교적 일정 | 엔코더 분해능(~1.4 RPM)과 PI 보정이 겹쳐 미세 흔들림 존재 |
 
-> 세부 실험 데이터(CSV 6건)와 11종 그래프는 [`docs/experiment/README.md`](docs/experiment/README.md) 및 [`발표 자료.pdf`](발표%20자료.pdf)를 참고하세요.
+### 부하 해제 시 급발진: PI 적분 Wind-up
+
+<p align="center">
+  <img src="docs/experiment/figures/12_pi_windup_fix.png" alt="PI 적분 Wind-up으로 인한 급발진 해결" width="96%" />
+</p>
+
+PI 주행 중 바퀴에 걸린 마찰을 떼는 순간, 마찰을 버티느라 상한(80%)까지 쌓인 적분값이 남아 속도가 목표보다 **42 %** 튀었습니다. 과속(= 부하 해제) 감지 시 적분값을 20 ms마다 절반으로 비우도록 수정해 오버슈트를 **17 %**, 목표 초과 시간을 **2.4 s → 1.1 s**로 줄였고, 마찰 대응력(최대 듀티)은 유지했습니다.
+
+> 세부 실험 데이터(CSV 8건)와 12종 그래프는 [`docs/experiment/README.md`](docs/experiment/README.md) 및 [`발표 자료.pdf`](발표%20자료.pdf)를 참고하세요.
 
 ---
 
@@ -229,11 +237,12 @@ CAN_RTOS_Project/
 │   ├── serial_protocol.py                     # 6바이트 분리 패킷 · POSIX UART · 스트림 분리
 │   ├── telemetry.py & dashboard.py            # 'T' 텔레메트리 디코더 · UDP · CSV · TUI
 │   ├── gauge_app.py & qml/                    # PySide6 + QML 실시간 자동차 계기판
-│   ├── drive_profile.py                       # --profile step 자동 비교 시험 프로파일
+│   ├── drive_profile.py                       # --profile step / cruise 자동 시험 프로파일
 │   ├── plot_log.py & compare_profile.py & series_summary.py  # 실험 그래프 생성 도구
+│   ├── disturbance_analysis.py & release_overlay.py           # 부하 외란(마찰) 분석·그래프
 │   ├── fake_telemetry.py                      # 하드웨어 없는 계기판 시뮬레이터
 │   ├── config.py & controller_config.json     # 설정 모델 및 JSON 설정
-│   ├── test_controller.py                     # 통합 단위 테스트 (21개)
+│   ├── test_controller.py                     # 통합 단위 테스트 (24개)
 │   └── images/                                # 정규화 곡선 · 패킷 구조 · 대시보드 이미지
 ├── Input_Controller/                          # STM32F103RB FreeRTOS 입력·안전 ECU
 │   ├── README.md                              # Input ECU 상세 문서

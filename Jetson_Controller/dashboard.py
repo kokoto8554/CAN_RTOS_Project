@@ -101,6 +101,7 @@ def render_dashboard(
     link_banner: str,
     user_notice: str,
     dash_cfg: Optional[DashboardConfig] = None,
+    cue: str = "",
 ) -> None:
     mode_tag = "DRY-RUN PREVIEW" if sender.dry_run else f"LIVE USB 3-CH SPLIT ({sender.port})"
     badges = []
@@ -130,6 +131,10 @@ def render_dashboard(
     ]
     if user_notice:
         lines.append(f"Notice   : {user_notice}")
+    if cue:
+        # Reverse video (+ bold red for LOAD) so the cue is readable at a glance
+        style = "\033[1;7;31m" if cue.startswith(">>>") else "\033[7m"
+        lines.append(f"{style}  {cue:<96}\033[0m")
 
     lines.extend(
         [

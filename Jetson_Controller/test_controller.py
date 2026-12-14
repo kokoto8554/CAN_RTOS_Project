@@ -48,6 +48,7 @@ from telemetry import (
     pack_telemetry_frame,
     rpm_to_kmh,
 )
+import disturbance_analysis
 from drive_profile import StepProfile
 from wheel_reader import (
     JS_EVENT_BUTTON,
@@ -415,12 +416,87 @@ class TestDriveProfile(unittest.TestCase):
             self.assertIn(expect, prof.message)
             self.assertEqual(cmd.throttle_permille, 0)
 
+    def test_cruise_holds_accel_through_load_cues(self) -> None:
+        prof = StepProfile(repeat=1, kind="cruise")
+        prof.step(self._driver(), self._snap(1.0), 1.0)
+        prof.step(self._driver(), self._snap(1.1), 1.1)                 # OPEN-settle
+        seen = []
+        t = 1.1 + 2.0 + 0.05
+        while t < 1.1 + 2.0 + 5.0 + 5 * 9.0:
+            cmd, label = prof.step(self._driver(), self._snap(t), t)
+            self.assertEqual((cmd.throttle_permille, cmd.brake_permille), (500, 0), label)
+            if not seen or seen[-1] != label:
+                seen.append(label)
+            t += 0.5
+        self.assertEqual(seen[:4], ["OPEN-cruise-warmup", "OPEN-cruise-LOAD1",
+                                    "OPEN-cruise-FREE1", "OPEN-cruise-LOAD2"])
+        self.assertEqual(seen[-1], "OPEN-cruise-FREE5")
+        cmd, label = prof.step(self._driver(), self._snap(t + 0.1), t + 0.1)
+        self.assertEqual((label, cmd.throttle_permille), ("OPEN-cruise-brake", 0))
+        with self.assertRaises(ValueError):
+            StepProfile(kind="nope")
+
     def test_mode_switch_timeout_aborts(self) -> None:
         prof = StepProfile()
         prof.step(self._driver(), self._snap(1.0), 1.0)
         prof.step(self._driver(), self._snap(2.0, rpm=50.0), 2.0)  # still rolling
         prof.step(self._driver(), self._snap(6.5, rpm=50.0), 6.5)
         self.assertEqual(prof.phase, "ABORTED")
+
+
+class TestDisturbanceAnalysis(unittest.TestCase):
+    """Scripted 10 Hz cruise logs: friction on at t=5 s, off at t=8 s."""
+
+    def _write(self, rows) -> str:
+        fd, path = tempfile.mkstemp(suffix=".csv")
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        with open(path, "w", newline="", encoding="ascii") as f:
+            w = csv.writer(f)
+            w.writerow(TelemetryCsvLogger.COLUMNS)
+            for t, pi, pwm, target, rpm in rows:
+                w.writerow((f"{t:.3f}", "RUN", 1, 1, 0, 0, int(pi), 0, 0, 500, 0, pwm,
+                            f"{target:.1f}", f"{rpm:.1f}", "0", ""))
+        return path
+
+    def test_open_loop_sag_without_overshoot(self) -> None:
+        rows = []
+        for k in range(130):
+            t = k * 0.1
+            rpm = 150.0 if 5.0 <= t < 8.0 else 250.0 + (k % 2)
+            rows.append((t, False, 60, 0.0, rpm))
+        events = disturbance_analysis.analyze(self._write(rows), "x", 0.15, 0.10)
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertEqual(ev.mode, "OPEN")
+        self.assertAlmostEqual(ev.m["sag_pct"], 40.0, delta=1.0)
+        self.assertLess(ev.m["over_pct"], 1.0)  # only the +-1 rpm noise
+        self.assertTrue(ev.complete)
+
+    def test_pi_recovered_under_load_is_not_settled_until_surge_measured(self) -> None:
+        rows = []
+        for k in range(160):
+            t = k * 0.1
+            if t < 5.0:
+                pwm, rpm = 60, 250.0 + (k % 2)
+            elif t < 5.5:
+                pwm, rpm = 70, 170.0           # dip
+            elif t < 8.0:
+                pwm, rpm = 78, 250.0 + (k % 2)  # speed recovered, duty wound up
+            elif t < 9.0:
+                pwm, rpm = 70, 320.0           # friction removed: surge
+            else:
+                pwm, rpm = 61, 252.0 + (k % 2)
+            rows.append((t, True, pwm, 250.0, rpm))
+        events = disturbance_analysis.analyze(self._write(rows), "x", 0.15, 0.10)
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertEqual(ev.mode, "PI")
+        self.assertEqual(ev.ref, 250.0)
+        self.assertAlmostEqual(ev.m["over_pct"], 28.0, delta=0.5)
+        self.assertAlmostEqual(ev.m["over_s"], 1.0, delta=0.15)
+        self.assertEqual(ev.m["pwm_peak"], 78.0)
+        self.assertTrue(ev.complete)
 
 
 if __name__ == "__main__":

@@ -153,6 +153,17 @@ static int speed_pi_step(int32_t target_rpm_x10, int out_pct)
   }
   s_was_stalled = stalled;
 
+  /* Load released: the duty the integrator built up to fight the friction now drives a
+   * free wheel and surges it. Normal integration unwinds that far too slowly (Ki * error),
+   * so once the wheel clearly overspeeds, dump the positive integrator geometrically and
+   * let feed-forward (the nominal duty for this target) carry the speed back. */
+  int32_t over_x10 = (target_rpm_x10 * PI_OVERSPEED_PCT) / 100;
+  if (over_x10 < PI_OVERSPEED_MIN_RPM * 10) over_x10 = PI_OVERSPEED_MIN_RPM * 10;
+  if (err < -over_x10 && s_pi_i_mpct > 0)
+  {
+    s_pi_i_mpct >>= PI_I_DUMP_SHIFT;
+  }
+
   int32_t ff_mpct = (int32_t)PI_FF_BIAS_PCT * 1000 + (PI_FF_MPCT_PER_RPM * target_rpm_x10) / 10;
   int32_t p_mpct  = (PI_KP_X1000 * err) / 10;
   int32_t i_next  = s_pi_i_mpct + (PI_KI_X1000 * err * 20) / 10000;

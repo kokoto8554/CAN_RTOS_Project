@@ -65,6 +65,9 @@ extern "C" {
 #define PI_KI_X1000                 150     /* 0.15 %/(rpm*s) */
 #define PI_I_LIMIT_PCT              40      /* Integrator clamp (anti-windup) */
 #define PI_SLEW_PCT_PER_TICK        4       /* Max duty increase per 20 ms (decrease is immediate) */
+#define PI_OVERSPEED_PCT            5       /* Load released: RPM above target by > 5 % ... */
+#define PI_OVERSPEED_MIN_RPM        10      /* ... and by at least 10 rpm (noise at low speed) */
+#define PI_I_DUMP_SHIFT             1       /* ... halves a positive integrator every 20 ms */
 #define KICK_PCT                    80      /* Stiction break-away duty from standstill */
 #define KICK_MAX_TICKS              15      /* ... applied for at most 300 ms */
 #define KICK_RETRY_TICKS            25      /* Still stalled 500 ms after a kick -> kick again */
