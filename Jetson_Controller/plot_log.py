@@ -22,7 +22,7 @@ def load_log(path: str) -> Dict[str, List]:
     with open(path, newline="", encoding="ascii") as f:
         for row in csv.DictReader(f):
             for key, val in row.items():
-                if key == "ecu":
+                if key in ("ecu", "profile"):
                     cols.setdefault(key, []).append(val)
                 else:
                     cols.setdefault(key, []).append(float(val))
