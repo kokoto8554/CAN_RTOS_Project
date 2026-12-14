@@ -196,7 +196,11 @@ static void handle_serial_frame(uint8_t ch, int16_t val, uint8_t seq)
       }
       else
       {
-        s_brake_permille = 0U;
+        /* Mirror what is on the bus: with ignition ON but drive cut (ESTOP, Jetson
+         * E-Stop, ...) the last CAN brake command is the 1000 safety brake, not 0.
+         * Writing 0 here made telemetry brake flicker 0<->1000 against the 'S'
+         * handler below during a Jetson E-Stop. */
+        s_brake_permille = InputController_SteeringEnable() ? 1000U : 0U;
       }
       break;
     }
