@@ -183,6 +183,7 @@ python3 drive_controller.py
 | `--no-udp` | 계기판(`gauge_app.py`)으로의 텔레메트리 UDP 전달 끄기 (기본: 켜짐) |
 | `--profile step` | **자동 계단 입력 시험**: `OPEN` → `PI` 블록마다 악셀 `30% / 60% / 100%`를 6 s씩, 사이에 브레이크 30% 1.5 s + 정지 2.5 s. `--csv` 자동 적용, 완료 후 자동 종료 |
 | `--profile cruise` | **자동 부하 외란 시험**: `OPEN` → `PI` 블록마다 악셀 50% 고정, 워밍업 5 s 후 `LOAD`(3 s, 바퀴를 눌러 마찰) / `FREE`(6 s, 손 떼기)를 5회. 대시보드에 반전 강조 줄로 신호 표시, `LOAD` 시작 시 터미널 벨. 1회 약 100 s |
+| `--profile demo` | **영상 촬영용 짧은 부하 시험**: `cruise`와 같지만 모드별 `LOAD`/`FREE` 2회. 개루프 블록이 끝나면 정지한 채 **운전자가 핸들 `MODE` 버튼 또는 `m` 키를 누를 때까지 대기**(시간 제한 없음) 후 PI 블록 진행. 로그는 `disturbance_analysis.py`·`release_overlay.py`로 그대로 분석 가능. 약 60 s + 대기 |
 | `--profile-repeat N` | `OPEN`+`PI` 블록 쌍을 N회 반복 (기본 1, 1회 약 70 s) |
 | `--csv [PATH]` | 텔레메트리 스냅샷(20 Hz)을 CSV로 기록. 경로 생략 시 `logs/drive_YYYYmmdd_HHMMSS.csv` (`logs/`는 git 제외) |
 
@@ -199,7 +200,7 @@ python3 release_overlay.py logs/before.csv logs/after.csv -o logs/release.png   
 
 - **부하 외란 시험 (`disturbance_analysis.py`)**: 바퀴를 띄우고 `--csv`로 기록하면서 악셀을 일정하게(±5%p) 유지 → 속도 안정 후 바퀴에 마찰을 몇 초 걸었다 제거 → 다시 안정될 때까지 대기를 반복합니다. 같은 방법으로 개루프·폐루프 모두 측정합니다(모드는 CSV `speed_mode` 열로 구분). 기준 RPM은 폐루프 = 목표 RPM, 개루프 = 부하 직전 1 s 중앙값이며, RPM이 기준보다 15% 이상 떨어지면 부하 시작, RPM이 ±10% 안 **그리고** PWM이 부하 전 값 ±6%p 안으로 1 s 유지되면 정착으로 봅니다(부하 중 속도를 회복한 PI를 정착으로 오인하지 않도록). 악셀 유지와 마찰 타이밍은 `--profile cruise`로 자동화할 수 있으며, 재현성을 위해 매번 같은 깊이(예: RPM 약 100까지)로 누르는 것을 권장합니다.
 
-- **안전 중단 조건 (`--profile step` / `cruise`)**: `SPACE`(Jetson E-Stop), 실제 브레이크 페달(≥ 10%), 휠 분리, ECU `RUN` 이탈, 또는 텔레메트리 0.5 s 이상 끊김 시 즉시 중단하고 운전자에게 제어를 돌려준 뒤 안전 정지합니다.
+- **안전 중단 조건 (`--profile step` / `cruise` / `demo`)**: `SPACE`(Jetson E-Stop), 실제 브레이크 페달(≥ 10%), 휠 분리, ECU `RUN` 이탈, 또는 텔레메트리 0.5 s 이상 끊김 시 즉시 중단하고 운전자에게 제어를 돌려준 뒤 안전 정지합니다.
 - **CSV 열**: `t_s`, `ecu`, `motor_en`, `motor_fresh`, `hw_estop`, `jetson_estop`, `speed_mode`, `stall_fault`, `steer`, `accel`, `brake`, `pwm_pct`, `target_rpm`, `rpm`, `kmh`, `profile`
 
 ### PySide6 / QML 계기판 (`gauge_app.py`)

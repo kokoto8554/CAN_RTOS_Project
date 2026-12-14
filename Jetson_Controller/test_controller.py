@@ -49,6 +49,7 @@ from telemetry import (
     rpm_to_kmh,
 )
 import disturbance_analysis
+from dataclasses import replace
 from drive_profile import StepProfile
 from wheel_reader import (
     JS_EVENT_BUTTON,
@@ -435,6 +436,36 @@ class TestDriveProfile(unittest.TestCase):
         self.assertEqual((label, cmd.throttle_permille), ("OPEN-cruise-brake", 0))
         with self.assertRaises(ValueError):
             StepProfile(kind="nope")
+
+    def test_demo_waits_for_driver_mode_press_before_pi(self) -> None:
+        prof = StepProfile(kind="demo")
+        prof.step(self._driver(), self._snap(1.0), 1.0)
+        prof.step(self._driver(), self._snap(1.1), 1.1)                 # OPEN-settle
+        cmd, label = prof.step(self._driver(), self._snap(3.2), 3.2)
+        self.assertEqual((label, cmd.throttle_permille), ("OPEN-cruise-warmup", 500))
+        end_open = 1.1 + 2.0 + 5.0 + 2 * 9.0 + 1.5 + 2.5               # 2 events only
+        cmd, label = prof.step(self._driver(), self._snap(end_open - 3.0), end_open - 3.0)
+        self.assertEqual(label, "OPEN-cruise-brake")
+        # Block done: waits (well past the auto-switch timeout) without requesting PI
+        for t in (end_open + 0.1, end_open + 30.0):
+            cmd, label = prof.step(self._driver(), self._snap(t), t)
+            self.assertEqual(label, "PI-wait-driver")
+            self.assertFalse(cmd.speed_mode_req)
+            self.assertEqual(cmd.throttle_permille, 0)
+            self.assertIn("MODE", prof.cue)
+        # Driver presses MODE ([m]) -> PI requested, then runs once the ECU reports PI
+        pressed = replace(self._driver(), speed_mode_req=True)
+        t = end_open + 31.0
+        cmd, label = prof.step(pressed, self._snap(t), t)
+        self.assertEqual(label, "PI-switch")
+        self.assertTrue(cmd.speed_mode_req)
+        cmd, label = prof.step(pressed, self._snap(t + 0.2, speed_mode=True), t + 0.2)
+        self.assertEqual(label, "PI-settle")
+        t2 = t + 0.2 + 2.0 + 5.0 + 0.1
+        cmd, label = prof.step(pressed, self._snap(t2, speed_mode=True), t2)
+        self.assertEqual((label, cmd.throttle_permille, cmd.speed_mode_req),
+                         ("PI-cruise-LOAD1", 500, True))
+        self.assertIn("1/2", prof.cue)
 
     def test_mode_switch_timeout_aborts(self) -> None:
         prof = StepProfile()

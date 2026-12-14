@@ -22,6 +22,11 @@ the accel is held at CRUISE_ACCEL for the whole cruise while the screen cues the
 to press something against the lifted wheel ("LOAD") and to let go ("FREE"):
 
     settle 2 s -> accel warm-up 5 s -> (LOAD 3 s -> FREE 6 s) x 5 -> brake -> rest
+
+--profile demo is the short cruise for filming (no hand on the pedal): 2 LOAD/FREE events
+per block, and after the OPEN block it stops and waits (no timeout) until the driver
+presses MODE on the wheel or [m] - so the switch to PI happens on camera - then runs the
+PI block. Labels match cruise, so the log works with disturbance_analysis.py too.
 """
 
 from __future__ import annotations
@@ -47,7 +52,8 @@ CRUISE_WARMUP_S = 5.0
 CRUISE_LOAD_S = 3.0
 CRUISE_FREE_S = 6.0
 CRUISE_EVENTS = 5
-PROFILE_KINDS = ("step", "cruise")
+DEMO_EVENTS = 2
+PROFILE_KINDS = ("step", "cruise", "demo")
 TELEMETRY_MAX_AGE_S = 0.5
 
 
@@ -59,11 +65,15 @@ class Segment:
     brake: int
 
 
+def _events(kind: str) -> int:
+    return DEMO_EVENTS if kind == "demo" else CRUISE_EVENTS
+
+
 def _block_segments(mode: str, kind: str = "step") -> List[Segment]:
     segs = [Segment(f"{mode}-settle", SETTLE_S, 0, 0)]
-    if kind == "cruise":
+    if kind in ("cruise", "demo"):
         segs.append(Segment(f"{mode}-cruise-warmup", CRUISE_WARMUP_S, CRUISE_ACCEL, 0))
-        for k in range(1, CRUISE_EVENTS + 1):
+        for k in range(1, _events(kind) + 1):
             segs += [
                 Segment(f"{mode}-cruise-LOAD{k}", CRUISE_LOAD_S, CRUISE_ACCEL, 0),
                 Segment(f"{mode}-cruise-FREE{k}", CRUISE_FREE_S, CRUISE_ACCEL, 0),
@@ -96,6 +106,8 @@ class StepProfile:
         self.label = "wait-run"
         self.message = "Profile: turn ignition ON ([p]) - waiting for ECU RUN"
         self.cue = ""                 # cruise: big LOAD / FREE banner for the dashboard
+        self._wait_driver = False
+        self._req0: Optional[bool] = None
         self._phase_t0: Optional[float] = None
         self._segs: List[Segment] = []
         self._seg_idx = 0
@@ -121,6 +133,12 @@ class StepProfile:
         mode = self.blocks[self.block_idx]
         self.label = f"{mode}-switch"
         self.message = f"Profile block {self.block_idx + 1}/{len(self.blocks)}: switching to {mode}"
+        # demo: the switch to PI is the driver's own button press (on camera)
+        self._wait_driver = self.kind == "demo" and mode == "PI"
+        self._req0 = None
+        if self._wait_driver:
+            self.label = f"{mode}-wait-driver"
+            self.cue = f"Press MODE (wheel) or [m] to switch to {mode}"
 
     def step(
         self, cmd: ControlCommand, snap: Optional[TelemetrySnapshot], now: float
@@ -160,6 +178,21 @@ class StepProfile:
         mode = self.blocks[self.block_idx]
         want_pi = mode == "PI"
 
+        if self.phase == "SWITCH" and self._wait_driver:
+            if self._req0 is None:
+                self._req0 = cmd.speed_mode_req
+            if cmd.speed_mode_req == self._req0:
+                self.label = f"{mode}-wait-driver"
+                self.message = (f"Profile block {self.block_idx + 1}/{len(self.blocks)}: "
+                                f"press MODE (wheel) or [m] to switch to {mode}")
+                self.cue = f"Press MODE (wheel) or [m] to switch to {mode}"
+                # Keep the current mode and stay stopped until the driver toggles
+                return replace(cmd, throttle_permille=0, brake_permille=BRAKE_PERMILLE,
+                               speed_mode_req=not want_pi), self.label
+            self._wait_driver = False
+            self._phase_t0 = now
+            self.label = f"{mode}-switch"
+
         if self.phase == "SWITCH":
             hold = replace(cmd, throttle_permille=0, brake_permille=BRAKE_PERMILLE,
                            speed_mode_req=want_pi)
@@ -187,15 +220,16 @@ class StepProfile:
                     return replace(cmd, throttle_permille=0, brake_permille=0), self.label
                 self._start_switch(now)
                 return replace(cmd, throttle_permille=0, brake_permille=BRAKE_PERMILLE,
-                               speed_mode_req=self.blocks[self.block_idx] == "PI"), self.label
+                               speed_mode_req=(self.blocks[self.block_idx] == "PI"
+                                               and not self._wait_driver)), self.label
         seg = self._segs[self._seg_idx]
         self.label = seg.label
         left = seg.duration - (now - self._seg_t0)
         if "-cruise-LOAD" in seg.label:
-            self.cue = (f">>> LOAD {seg.label.rsplit('LOAD', 1)[1]}/{CRUISE_EVENTS} [{mode}]: "
+            self.cue = (f">>> LOAD {seg.label.rsplit('LOAD', 1)[1]}/{_events(self.kind)} [{mode}]: "
                         f"PRESS the wheel  {left:3.1f}s <<<")
         elif "-cruise-FREE" in seg.label:
-            self.cue = (f"FREE {seg.label.rsplit('FREE', 1)[1]}/{CRUISE_EVENTS} [{mode}]: "
+            self.cue = (f"FREE {seg.label.rsplit('FREE', 1)[1]}/{_events(self.kind)} [{mode}]: "
                         f"hands off  {left:3.1f}s")
         elif "-cruise-warmup" in seg.label:
             self.cue = f"warm-up [{mode}]: hands off, first LOAD in {left:3.1f}s"

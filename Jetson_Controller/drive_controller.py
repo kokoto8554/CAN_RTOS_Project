@@ -91,7 +91,8 @@ def parse_args() -> argparse.Namespace:
         choices=PROFILE_KINDS,
         default=None,
         help="Scripted pedal test: OPEN then PI blocks. step = accel 30/60/100%% steps; "
-        "cruise = accel held at 50%% with on-screen LOAD/FREE cues for a friction test "
+        "cruise = accel held at 50%% with on-screen LOAD/FREE cues for a friction test; "
+        "demo = cruise with 2 events per mode, waits for MODE / [m] before the PI block "
         "(implies --csv; steering stays manual; SPACE / brake pedal aborts)",
     )
     parser.add_argument(
